@@ -1,11 +1,26 @@
-const users = [];
-let nextId = 1;
+const { getSupabaseClient } = require('../lib/supabase');
+
+const TABLE = 'users';
+const USER_COLUMNS =
+  'id, student_id, name, email, mobile_number, department, year, role, created_at, updated_at';
 
 /**
- * Find a user's index in the in-memory store by numeric ID.
+ * Format a database row into the API user shape.
  */
-function findIndexById(id) {
-  return users.findIndex((user) => user.id === id);
+function formatUser(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    studentId: row.student_id,
+    name: row.name,
+    email: row.email,
+    mobileNumber: row.mobile_number,
+    department: row.department,
+    year: row.year,
+    role: row.role,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
 }
 
 /**
@@ -19,81 +34,154 @@ function parseId(rawId) {
 /**
  * Check whether an email is already used by another user.
  */
-function isEmailTaken(email, excludeId = null) {
+async function isEmailTaken(email, excludeId = null) {
+  const supabase = getSupabaseClient();
   const normalized = email.trim().toLowerCase();
-  return users.some(
-    (user) => user.id !== excludeId && user.email.toLowerCase() === normalized
-  );
+
+  let query = supabase.from(TABLE).select('id').eq('email', normalized).limit(1);
+  if (excludeId !== null) {
+    query = query.neq('id', excludeId);
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+  return data.length > 0;
 }
 
 /**
- * Return all users.
+ * Check whether a studentId is already used by another user.
  */
-function getAllUsers() {
-  return users;
+async function isStudentIdTaken(studentId, excludeId = null) {
+  if (studentId === undefined || studentId === null) return false;
+  const supabase = getSupabaseClient();
+  const normalized = String(studentId).trim();
+
+  let query = supabase
+    .from(TABLE)
+    .select('id')
+    .eq('student_id', normalized)
+    .limit(1);
+  if (excludeId !== null) {
+    query = query.neq('id', excludeId);
+  }
+
+  const { data, error } = await query;
+  if (error) throw error;
+  return data.length > 0;
+}
+
+/**
+ * Return all users ordered by ID.
+ */
+async function getAllUsers() {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from(TABLE)
+    .select(USER_COLUMNS)
+    .order('id', { ascending: true });
+
+  if (error) throw error;
+  return data.map(formatUser);
 }
 
 /**
  * Return a single user by ID, or null if not found.
  */
-function getUserById(id) {
-  const index = findIndexById(id);
-  return index === -1 ? null : users[index];
+async function getUserById(id) {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from(TABLE)
+    .select(USER_COLUMNS)
+    .eq('id', id)
+    .maybeSingle();
+
+  if (error) throw error;
+  return formatUser(data);
 }
 
 /**
- * Create and store a new user.
+ * Create and store a new user in Supabase.
  */
-function createUser({ name, email, role = 'student' }) {
-  const now = new Date().toISOString();
-  const user = {
-    id: nextId++,
-    name: name.trim(),
-    email: email.trim().toLowerCase(),
-    role: role.trim(),
-    createdAt: now,
-    updatedAt: now,
-  };
-  users.push(user);
-  return user;
+async function createUser({
+  name,
+  email,
+  mobileNumber = null,
+  department = null,
+  studentId = null,
+  year = null,
+  role = 'student',
+}) {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from(TABLE)
+    .insert({
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      mobile_number: mobileNumber ? String(mobileNumber).trim() : null,
+      department: department ? department.trim() : null,
+      student_id: studentId ? String(studentId).trim() : null,
+      year: year ? year.trim() : null,
+      role: role.trim(),
+    })
+    .select(USER_COLUMNS)
+    .single();
+
+  if (error) throw error;
+  return formatUser(data);
 }
 
 /**
  * Update an existing user by ID. Returns null if not found.
  */
-function updateUser(id, updates) {
-  const index = findIndexById(id);
-  if (index === -1) return null;
+async function updateUser(id, updates) {
+  const supabase = getSupabaseClient();
+  const patch = { updated_at: new Date().toISOString() };
 
-  const existing = users[index];
-  const updated = {
-    ...existing,
-    ...(updates.name !== undefined ? { name: updates.name.trim() } : {}),
-    ...(updates.email !== undefined
-      ? { email: updates.email.trim().toLowerCase() }
-      : {}),
-    ...(updates.role !== undefined ? { role: updates.role.trim() } : {}),
-    updatedAt: new Date().toISOString(),
-  };
+  if (updates.name !== undefined) patch.name = updates.name.trim();
+  if (updates.email !== undefined) patch.email = updates.email.trim().toLowerCase();
+  if (updates.mobileNumber !== undefined) {
+    patch.mobile_number = String(updates.mobileNumber).trim();
+  }
+  if (updates.department !== undefined) {
+    patch.department = updates.department.trim();
+  }
+  if (updates.studentId !== undefined) {
+    patch.student_id = String(updates.studentId).trim();
+  }
+  if (updates.year !== undefined) patch.year = updates.year.trim();
+  if (updates.role !== undefined) patch.role = updates.role.trim();
 
-  users[index] = updated;
-  return updated;
+  const { data, error } = await supabase
+    .from(TABLE)
+    .update(patch)
+    .eq('id', id)
+    .select(USER_COLUMNS)
+    .maybeSingle();
+
+  if (error) throw error;
+  return formatUser(data);
 }
 
 /**
  * Delete a user by ID. Returns the deleted user or null if not found.
  */
-function deleteUser(id) {
-  const index = findIndexById(id);
-  if (index === -1) return null;
+async function deleteUser(id) {
+  const supabase = getSupabaseClient();
+  const { data, error } = await supabase
+    .from(TABLE)
+    .delete()
+    .eq('id', id)
+    .select(USER_COLUMNS)
+    .maybeSingle();
 
-  const [deleted] = users.splice(index, 1);
-  return deleted;
+  if (error) throw error;
+  return formatUser(data);
 }
 
 module.exports = {
   parseId,
   isEmailTaken,
+  isStudentIdTaken,
   getAllUsers,
   getUserById,
   createUser,
